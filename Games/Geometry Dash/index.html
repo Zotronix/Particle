@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GeometryDash</title>
+<link rel="icon" href="favicon.ico">
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #000; color: #ddd; font: 14px/1.4 ui-monospace, Menlo, Consolas, monospace; }
+  #wrap { display: flex; align-items: center; justify-content: center; height: 100%; overflow: hidden; }
+  canvas#canvas { display: block; background: #000; }
+  pre#out { display: none; }
+  #exit { position: fixed; left: 8px; top: 8px; color: #f88; z-index: 6; }
+  #loading { position: fixed; left: 0; right: 0; top: 50%; transform: translateY(-50%); text-align: center; pointer-events: none; z-index: 5; }
+  #loading .t { color: #ddd; font-size: 16px; }
+  #loading .s { color: #888; margin-top: 6px; }
+  #loading .b { width: 280px; height: 4px; margin: 14px auto 0; background: #26262a; overflow: hidden; border-radius: 2px; }
+  #loading .b i { display: block; width: 40%; height: 100%; background: #8ab4f8; animation: lbar 1.2s ease-in-out infinite; }
+  @keyframes lbar { 0% { transform: translateX(-100%); } 100% { transform: translateX(260%); } }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="canvas" width="640" height="360" oncontextmenu="event.preventDefault()"></canvas>
+  <pre id="out"></pre>
+  <span id="exit"></span>
+  <div id="loading"><div class="t" id="ltext">Loading…</div><div class="s">Compiling and unpacking the program. This can take a while, especially the first time.</div><div class="b"><i></i></div></div>
+</div>
+<script>
+  var out = document.getElementById('out');
+  var Module = {
+    canvas: document.getElementById('canvas'),
+    glSwapRB: false || /[?&]swaprb=1/.test(location.search),
+    print: function (t) { console.log(t); out.textContent += t + '\n'; out.scrollTop = out.scrollHeight; },
+    printErr: function (t) { console.log(t); if (/fatal|Uncaught|PANIC|abort\(\) called|terminate\(\) called|Critical Error/.test(t)) Module.lastFatal = t; out.textContent += t + '\n'; out.scrollTop = out.scrollHeight; },
+    setStatus: function (t) {
+            var l = document.getElementById('loading');
+      if (l) { if (t) document.getElementById('ltext').textContent = t; else l.style.display = 'none'; }
+    },
+    onExit: function (c) {
+      var n = c >>> 0, hex = '0x' + n.toString(16).toUpperCase();
+      var names = { 0: 'finished normally', 1: 'exited with a general error', 2: 'file not found or bad usage', 3: 'the program called abort() or terminate() (abnormal termination)', 0xC0000005: 'access violation: the program touched memory it should not have, or the runtime hit an error it cannot recover from (see the reason below)', 0xC000001D: 'illegal instruction', 0xC0000094: 'integer divide by zero', 0xC00000FD: 'stack overflow', 0xC0000409: 'stack buffer overrun / fast fail (the program stopped itself after detecting corruption)', 0xC0000374: 'heap corruption', 0xC000013A: 'stopped by Ctrl+C', 0x40010005: 'stopped by Ctrl+C', 0xC0000142: 'a library failed to start', 0xC0000135: 'a required DLL was not found', 0xC000007B: 'bad image format (32-bit / 64-bit mix-up)', 0xC0000017: 'out of memory', 0xC0000025: 'noncontinuable exception', 0xC0000026: 'invalid disposition' };
+      var why = names[n] !== undefined ? names[n] : (n >= 0xC0000000 ? 'a Windows error status (NTSTATUS), no description known' : 'a program-defined exit code');
+      document.getElementById('exit').textContent = 'exited with code ' + c + (n > 255 ? ' (' + hex + ')' : '') + ': ' + why + (Module.lastFatal ? ' - reason: ' + Module.lastFatal : '');
+    },
+  };
+  // Fit the canvas to the window, keeping its own aspect ratio (re-run whenever the program resizes it).
+  (function fit() {
+    var c = Module.canvas, w = c.width || 1, h = c.height || 1, k = Math.min(innerWidth / w, innerHeight / h);
+    c.style.width = Math.floor(w * k) + 'px'; c.style.height = Math.floor(h * k) + 'px';
+    setTimeout(fit, 250);
+  })();
+</script>
+<script>// Shader tool: add ?shaders=1 to the page address to get a panel listing every shader program by how much it draws.
+// Untick one to stop its draws (to find and switch off expensive effects). The choice is remembered for this page;
+// ?skipshader=3,7 does the same without the panel. Does nothing at all unless one of these is used.
+(function () {
+  var q = new URLSearchParams(location.search);
+  var key = 'lollicomp.skipshader:' + location.pathname;
+  var saved = (q.get('skipshader') || localStorage.getItem(key) || '').split(',').filter(Boolean).map(Number);
+  var panel = q.get('shaders') === '1';
+  if (!panel && !saved.length) return;
+  var skip = new Set(saved), programs = [], sources = new WeakMap();
+  [window.WebGLRenderingContext, window.WebGL2RenderingContext].forEach(function (C) {
+    if (!C) return;
+    var P = C.prototype;
+    function wrap(name, make) { if (P[name]) P[name] = make(P[name]); }
+    wrap('shaderSource', function (o) { return function (s, src) { sources.set(s, src); return o.call(this, s, src); }; });
+    wrap('createProgram', function (o) { return function () { var p = o.call(this); if (p) { p.__info = { id: programs.length + 1, draws: 0, verts: 0, src: '' }; programs.push(p.__info); } return p; }; });
+    wrap('attachShader', function (o) { return function (p, s) { if (p.__info) p.__info.src += (sources.get(s) || '') + '\n'; return o.call(this, p, s); }; });
+    wrap('useProgram', function (o) { return function (p) { this.__cur = p && p.__info; return o.call(this, p); }; });
+    ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements'].forEach(function (name) {
+      var countArg = name === 'drawArrays' || name === 'drawArraysInstanced' ? 2 : name === 'drawRangeElements' ? 3 : 1;
+      wrap(name, function (o) { return function () { var i = this.__cur; if (i) { i.draws++; i.verts += arguments[countArg]; if (skip.has(i.id)) return; } return o.apply(this, arguments); }; });
+    });
+  });
+  if (!panel) return;
+  addEventListener('DOMContentLoaded', function () {
+    var box = document.createElement('div');
+    box.style.cssText = 'position:fixed;right:8px;top:48px;z-index:99;max-height:80vh;width:320px;overflow:auto;background:#111e;color:#ddd;font:12px monospace;padding:8px;border:1px solid #444';
+    document.body.appendChild(box);
+    var rows = new Map(), head = document.createElement('div');
+    head.textContent = 'shaders (draws per second; untick to skip)';
+    box.appendChild(head);
+    setInterval(function () {
+      programs.forEach(function (i) {
+        var r = rows.get(i.id);
+        if (!r) {
+          var label = document.createElement('label'), cb = document.createElement('input'), text = document.createElement('span');
+          label.style.display = 'block'; cb.type = 'checkbox'; cb.checked = !skip.has(i.id);
+          cb.onchange = function () { if (cb.checked) skip.delete(i.id); else skip.add(i.id); localStorage.setItem(key, Array.from(skip).join(',')); };
+          // keys typed into the panel must not reach the program
+          cb.onkeydown = function (e) { e.stopPropagation(); };
+          label.title = i.src.slice(-1500); label.appendChild(cb); label.appendChild(text); box.appendChild(label);
+          r = rows.set(i.id, { text: text }).get(i.id);
+        }
+        // textures sampled per pixel is a rough guide to how heavy a shader is
+        var samples = (i.src.match(/texture(2D)?\s*\(/g) || []).length;
+        r.text.textContent = ' #' + i.id + '  ' + i.draws + ' draws  ' + i.verts + ' verts  ' + samples + ' tex lookups';
+        i.draws = 0; i.verts = 0;
+      });
+    }, 1000);
+  });
+})();
+</script>
+<script async src="game.js?v=4"></script>
+</body>
+</html>
